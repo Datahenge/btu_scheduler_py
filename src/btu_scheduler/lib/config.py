@@ -23,6 +23,9 @@ class SchedulerSettings(XdgSettings):
 	full_refresh_internal_secs: int
 	scheduler_polling_interval: int
 	connectivity_mode: Literal["direct", "webserver"] = "direct"
+	# At startup, how long to keep retrying while the Frappe web server can't be reached (for
+	# example, when the scheduler starts at the same moment as the bench).
+	startup_wait_secs: int = 120
 	sql_type: Literal["postgres", "mariadb"] | None = None
 	sql_host: str | None = None
 	sql_port: int | None = None

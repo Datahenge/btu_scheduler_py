@@ -63,6 +63,24 @@ def test_older_btu_app_without_endpoint_is_allowed():
 	assert _verify(_response(404)) is None
 
 
+def test_connection_refused_is_unreachable():
+	import requests
+
+	with (
+		patch("btu_scheduler.lib.config.load_config", return_value=_config()),
+		patch("btu_scheduler.lib.utils.build_frappe_headers", return_value={}),
+		patch("btu_scheduler.lib.utils.get_frappe_base_url", return_value="http://127.0.0.1:8002"),
+		patch("requests.get", side_effect=requests.ConnectionError("refused")),
+		pytest.raises(diagnostics.FrappeUnreachable),
+	):
+		diagnostics.verify_frappe_identity()
+
+
+def test_502_is_unreachable():
+	with pytest.raises(diagnostics.FrappeUnreachable):
+		_verify(_response(502))
+
+
 def test_mode_mismatch_warns_but_runs():
 	result = _verify(_response(200, IDENTITY | {"connectivity_mode": "direct"}))
 	assert result["connectivity_mode"] == "direct"
