@@ -1,102 +1,104 @@
 # BTU Scheduler
-The scheduler service for [Background Tasks Unleashed (BTU)](https://github.com/Datahenge/btu). It runs continuously beside a Frappe site and enqueues BTU Tasks when their schedules come due.
 
-Documentation: https://btu.datahenge.com/
+The scheduler service for [Background Tasks Unleashed (BTU)](https://github.com/Datahenge/btu). It runs
+all the time beside a Frappe site, watches the clock, and tells the BTU app when each Schedule is due.
+Frappe's RQ workers run the Tasks; the scheduler never runs your code.
 
-This `version-16` branch pairs with BTU's `version-16` branch (Frappe v16). For Frappe v15, use the `version-15` branch of both.
+**Documentation: [btu.datahenge.com](https://btu.datahenge.com/)**, including the full
+[configuration reference](https://btu.datahenge.com/scheduler/configuration/).
 
-### Prerequisites
+This `version-16` branch pairs with BTU's `version-16` branch (Frappe v16). For Frappe v15, use the
+`version-15` branch of both repositories.
 
-| Dependency | Minimum version | Notes |
+## Two connectivity modes
+
+Set `BTU_SCHEDULER_CONNECTIVITY_MODE`:
+
+| | `webserver` | `direct` (the default) |
 |---|---|---|
-| Python | 3.11 | |
-| Redis server | **6.2** | See note below |
-| MariaDB or PostgreSQL | Frappe-supported version | Frappe's own database |
-| Frappe Framework | version-16 | Provides the BTU app and REST API. Webserver mode requires BTU `version-16`. |
+| Talks to | the Frappe web server only, over HTTP | the site's database and Redis, plus the web server |
+| Needs | an API key for a User with the **BTU Scheduler** role | that, plus database and Redis credentials |
+| Good for | Docker, or any time it shouldn't hold database credentials | a scheduler running beside the bench |
+| Extra requirements | none | MariaDB or PostgreSQL drivers (`.[direct]`), and Redis 6.2 or newer |
 
-> **Redis 6.2 minimum — not 6.0.**
-> Frappe documents its requirement as "Redis 6", but BTU Scheduler uses the
-> `ZRANGE ... BYSCORE` Redis command, which was added in Redis **6.2.0** (released
-> February 2021). Redis 6.0.x and 6.1.x do not support this command and will
-> return an error at runtime. Verify your Redis version with `redis-cli INFO server | grep redis_version`.
+In webserver mode, also set the site's `btu_scheduler_connectivity_mode` to `webserver`
+(`bench --site <site> set-config btu_scheduler_connectivity_mode webserver`).
 
-### Installing
-- Create a new Python virtual environment, and activate it.
-- Download the btu-scheduler app:  `git clone https://github.com/Datahenge/btu_scheduler_py.git`
-- Install with pip:
-  ```bash
-  # connectivity_mode = "direct" (the default) needs the SQL drivers:
-  pip install -e ".[direct]"
-  # connectivity_mode = "webserver" needs no SQL drivers:
-  pip install -e .
-  # add development dependencies like linters:
-  pip install -e ".[direct,development]"
-  ```
-- Create a configuration file at `~/.config/btu-scheduler/.env` (or set `XDG_CONFIG_HOME` and use `$XDG_CONFIG_HOME/btu-scheduler/.env`):
-  ```bash
-  mkdir -p ~/.config/btu-scheduler
-  cp .env.example ~/.config/btu-scheduler/.env
-  # edit values for your environment
-  nano ~/.config/btu-scheduler/.env
-  ```
+## Install
 
-Alternatively, pass all settings as process environment variables (e.g. in Docker, Kubernetes, or systemd). For a containerized ERPNext stack, [docker/standalone/](docker/standalone/README.md) is a working Docker Compose example: webserver mode over the stack's private network, as a separate Compose project. See [docs/requirements/01-environment-variables.md](docs/requirements/01-environment-variables.md) for loading precedence and [docs/requirements/02-system-prerequisites.md](docs/requirements/02-system-prerequisites.md) for service version requirements.
+Python 3.11 or newer.
 
-### Configuration variables
+**On a server**, the install script sets up everything: the package, a `btu-scheduler` system user,
+`/etc/btu-scheduler/btu-scheduler.env`, and a systemd service. It asks for each setting, or takes
+them as `BTU_SCHEDULER_*` environment variables:
 
-All settings use the `BTU_SCHEDULER_` prefix. Required variables:
-
-The canonical app name is `btu-scheduler`. The vendored bootstrap derives XDG
-paths from that name and normalizes hyphens to underscores for environment
-variables.
-
-| Variable | Description |
-|----------|-------------|
-| `BTU_SCHEDULER_FULL_REFRESH_INTERNAL_SECS` | Seconds between full queue refills |
-| `BTU_SCHEDULER_SCHEDULER_POLLING_INTERVAL` | Seconds between RQ eligibility checks |
-| `BTU_SCHEDULER_SQL_TYPE` | `postgres` or `mariadb` |
-| `BTU_SCHEDULER_SQL_HOST` | Database host |
-| `BTU_SCHEDULER_SQL_PORT` | Database port |
-| `BTU_SCHEDULER_SQL_DATABASE` | Database name |
-| `BTU_SCHEDULER_SQL_USER` | Database user |
-| `BTU_SCHEDULER_SQL_PASSWORD` | Database password |
-| `BTU_SCHEDULER_RQ_HOST` | Redis host |
-| `BTU_SCHEDULER_RQ_PORT` | Redis port |
-| `BTU_SCHEDULER_WEBSERVER_IP` | Frappe web server IP |
-| `BTU_SCHEDULER_WEBSERVER_PORT` | Frappe web server port |
-| `BTU_SCHEDULER_WEBSERVER_TOKEN` | Frappe API token |
-
-Optional variables (with defaults):
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `BTU_SCHEDULER_APP_ENV` | `production` | Runtime environment: `development`, `staging`, or `production` |
-| `BTU_SCHEDULER_LOG_FORMAT` | auto | `text` in development, `json` otherwise |
-| `BTU_SCHEDULER_LOG_LEVEL` | `INFO` | Log level |
-| `BTU_SCHEDULER_TRACING_LEVEL` | (unset) | Legacy alias for `BTU_SCHEDULER_LOG_LEVEL` |
-| `BTU_SCHEDULER_RQ_PASSWORD` | (unset) | Redis AUTH password — required for non-localhost Redis |
-| `BTU_SCHEDULER_WEBSERVER_HOST_HEADER` | (unset) | Host header for multi-tenant Frappe |
-
-### Running the CLI
 ```bash
-btu-scheduler
-btu-scheduler config show    # print current settings (secrets redacted)
-btu-scheduler config path    # print path to .env file
-btu-scheduler config edit    # open .env in $EDITOR
+curl -fsSL https://raw.githubusercontent.com/Datahenge/btu_scheduler_py/version-16/scripts/install-vps.sh \
+  -o install-vps.sh
+chmod +x install-vps.sh
+sudo ./install-vps.sh
 ```
 
-### Running the Daemon
+**In Docker**, [docker/standalone/](docker/standalone/README.md) is a complete Docker Compose example
+in webserver mode, on the ERPNext stack's private network.
+
+**By hand:**
+
 ```bash
-btu-scheduler run-daemon
+python3 -m venv ~/venvs/btu-scheduler && source ~/venvs/btu-scheduler/bin/activate
+git clone --branch version-16 https://github.com/Datahenge/btu_scheduler_py.git
+cd btu_scheduler_py
+pip install -e ".[direct]"      # direct mode (database drivers included)
+# pip install -e .              # webserver mode
+mkdir -p ~/.config/btu-scheduler
+cp .env.example ~/.config/btu-scheduler/.env    # then edit it
+btu-scheduler install-systemd --mode webserver   # optional: a systemd service (default --mode direct)
 ```
 
-### Development
+## Configure
 
-See [docs/technical/01-ventwig.md](docs/technical/01-ventwig.md) for vendoring notes, [docs/technical/02-dev-commands.md](docs/technical/02-dev-commands.md) for common `uv`, `ruff`, and `ventwig` commands, and [docs/technical/03-architecture-frappe-dependency.md](docs/technical/03-architecture-frappe-dependency.md) for the architectural history of the Frappe web server dependency and the planned fallback path.
+Settings are environment variables starting with `BTU_SCHEDULER_`. The process environment wins over
+the `.env` file. Required in both modes:
 
-### Regarding Croniter
-https://pypi.org/project/croniter/
+| Variable | What it is |
+|----------|------------|
+| `BTU_SCHEDULER_WEBSERVER_IP` | The Frappe web server's host name or address |
+| `BTU_SCHEDULER_WEBSERVER_PORT` | Its port |
+| `BTU_SCHEDULER_WEBSERVER_TOKEN` | `token <api_key>:<api_secret>` for the scheduler's User |
+| `BTU_SCHEDULER_SCHEDULER_POLLING_INTERVAL` | Seconds between checks for due Schedules (`30` is typical) |
+| `BTU_SCHEDULER_FULL_REFRESH_INTERNAL_SECS` | Seconds between full reloads of every Schedule (`30` is typical) |
 
-No longer maintained by the original authors.  It's now part of Pallets (https://palletsprojects.com)
-* https://github.com/pallets-eco/croniter
-* https://github.com/pallets-eco/croniter/issues/144
+Direct mode also needs the `BTU_SCHEDULER_SQL_*` and `BTU_SCHEDULER_RQ_*` settings. Every setting,
+with its default, is in the [configuration reference](https://btu.datahenge.com/scheduler/configuration/).
+
+## Run
+
+```bash
+btu-scheduler run-daemon        # the scheduler, in the foreground
+btu-scheduler test              # diagnostics (skips the database and Redis checks in webserver mode)
+btu-scheduler config show       # the settings it loaded, secrets hidden
+btu-scheduler config path       # where it looks for its .env file
+```
+
+Under systemd: `sudo systemctl status btu-scheduler`, and `journalctl -u btu-scheduler -f` for its log.
+
+## Develop
+
+```bash
+pip install -e ".[direct,development]"
+python -m pytest src/btu_scheduler/tests
+ruff check src && ruff format --check src
+```
+
+See [docs/technical/](docs/technical/) for the architecture, including why webserver mode exists
+([04-webserver-only-architecture.md](docs/technical/04-webserver-only-architecture.md)), and the
+decision records on Daylight Saving Time ([docs/adr_dst_fall_back_protection.md](docs/adr_dst_fall_back_protection.md)).
+
+Cron times are computed with [croniter](https://github.com/pallets-eco/croniter) 6.1 or newer: its
+Daylight Saving Time logic was rewritten in 6.1.0 (March 2026), and earlier versions give wrong times
+at the clock changes.
+
+## License
+
+Dual-licensed under the MIT License and the Apache License 2.0; see [LICENSE.txt](LICENSE.txt).
+Copyright Datahenge LLC and contributors.
