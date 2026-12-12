@@ -6,7 +6,7 @@ import threading
 import structlog
 
 from btu_scheduler.lib.config import bootstrap_scheduler
-from btu_scheduler.lib.diagnostics import diagnose_frappe_ping, diagnose_redis, diagnose_sql
+from btu_scheduler.lib.diagnostics import diagnose_redis, diagnose_sql, verify_frappe_identity
 from btu_scheduler.lib.scheduler import queue_full_refill
 
 log = structlog.get_logger(__name__)
@@ -44,13 +44,16 @@ async def main():
 		await diagnose_sql(quiet=True)
 		command_listener = redis_command_listener
 	else:
-		# webserver mode: no direct SQL/Redis access — just confirm the web server is reachable.
-		try:
-			diagnose_frappe_ping()
-		except Exception as ex:
-			log.error(f"Unable to reach Frappe web server: {ex}")
-			raise SystemExit(1) from ex  # non-zero, so a supervisor restarts the daemon
+		# webserver mode: no direct SQL/Redis access. The site check below also proves the web
+		# server is reachable.
 		command_listener = webserver_command_poller
+
+	# Both modes fire Tasks through the Frappe web server: confirm it's the right site, and say so.
+	try:
+		verify_frappe_identity()
+	except Exception as ex:
+		log.error(f"Frappe site check failed: {ex}")
+		raise SystemExit(1) from ex  # non-zero, so a supervisor restarts the daemon
 
 	internal_queue = asyncio.Queue()
 

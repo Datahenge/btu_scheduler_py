@@ -85,6 +85,71 @@ def diagnose_frappe_ping(debug_mode=False):
 		raise OSError(f"Unexpected status code from Frappe web server: {response.status_code}")
 
 
+# Shown when Frappe rejects the scheduler's token. On a development bench the usual cause is the
+# web server answering for a different site.
+WRONG_SITE_HINT = (
+	"Check BTU_SCHEDULER_WEBSERVER_TOKEN and that its User is enabled. On a development bench, "
+	"`bench serve` (and `bench start`) serves only the bench's default site, whatever the Host header "
+	"says: serve this site on its own port with `bench --site <site> serve --port <port>`, and point "
+	"BTU_SCHEDULER_WEBSERVER_PORT there."
+)
+
+
+def verify_frappe_identity() -> dict | None:
+	"""
+	Ask the BTU app which site the scheduler reached and who it is signed in as; log it.
+
+	Raises OSError when the scheduler can't sign in, lacks the BTU Scheduler role, or reached a site
+	other than BTU_SCHEDULER_WEBSERVER_HOST_HEADER. Returns None (with a warning) when the BTU app is
+	older than its get_scheduler_identity endpoint, so a newer scheduler still runs with it.
+	"""
+	import requests
+	import structlog
+
+	from btu_scheduler.lib.config import load_config
+	from btu_scheduler.lib.utils import build_frappe_headers, get_frappe_base_url
+
+	log = structlog.get_logger(__name__)
+	config_data = load_config()
+	url = f"{get_frappe_base_url()}/api/method/btu.btu_api.endpoints.get_scheduler_identity"
+	response = requests.get(url=url, headers=build_frappe_headers(config_data), timeout=30)
+
+	if response.status_code == 401:
+		raise OSError(f"Frappe rejected the scheduler's API token (401). {WRONG_SITE_HINT}")
+	if response.status_code == 403:
+		raise OSError(
+			"The scheduler signed in, but its User lacks the 'BTU Scheduler' role (403). "
+			"Give that User the BTU Scheduler role."
+		)
+	if response.status_code == 404:
+		log.warning("The BTU app has no get_scheduler_identity endpoint (it predates it); skipping the site check.")
+		return None
+	if response.status_code != 200:
+		raise OSError(f"Unexpected response from Frappe while checking the site: {response.status_code}")
+
+	identity = response.json()["message"]
+	log.info(
+		"Connected to Frappe site.",
+		site=identity.get("site"),
+		user=identity.get("user"),
+		btu_version=identity.get("btu_version"),
+		site_connectivity_mode=identity.get("connectivity_mode"),
+	)
+	expected_site = config_data.webserver_host_header
+	if expected_site and identity.get("site") != expected_site:
+		raise OSError(
+			f"Reached Frappe site '{identity.get('site')}', but BTU_SCHEDULER_WEBSERVER_HOST_HEADER is "
+			f"'{expected_site}'. {WRONG_SITE_HINT}"
+		)
+	if identity.get("connectivity_mode") and identity["connectivity_mode"] != config_data.connectivity_mode:
+		log.warning(
+			"The site's btu_scheduler_connectivity_mode differs from the scheduler's.",
+			site_mode=identity["connectivity_mode"],
+			scheduler_mode=config_data.connectivity_mode,
+		)
+	return identity
+
+
 def diagnose_pickler(debug_mode: bool = True):
 	"""
 	Calls the Frappe web server, receives a pickled Python function as bytes,
