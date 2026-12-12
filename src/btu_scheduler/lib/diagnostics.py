@@ -95,12 +95,17 @@ WRONG_SITE_HINT = (
 )
 
 
+class FrappeUnreachable(OSError):
+	"""The Frappe web server couldn't be reached yet (no connection, a timeout, or a 502/503/504)."""
+
+
 def verify_frappe_identity() -> dict | None:
 	"""
 	Ask the BTU app which site the scheduler reached and who it is signed in as; log it.
 
-	Raises OSError when the scheduler can't sign in, lacks the BTU Scheduler role, or reached a site
-	other than BTU_SCHEDULER_WEBSERVER_HOST_HEADER. Returns None (with a warning) when the BTU app is
+	Raises FrappeUnreachable when the web server can't be reached yet, so the caller can wait and
+	retry. Raises OSError when the scheduler can't sign in, lacks the BTU Scheduler role, or reached
+	a site other than BTU_SCHEDULER_WEBSERVER_HOST_HEADER. Returns None (with a warning) when the BTU app is
 	older than its get_scheduler_identity endpoint, so a newer scheduler still runs with it.
 	"""
 	import requests
@@ -112,7 +117,12 @@ def verify_frappe_identity() -> dict | None:
 	log = structlog.get_logger(__name__)
 	config_data = load_config()
 	url = f"{get_frappe_base_url()}/api/method/btu.btu_api.endpoints.get_scheduler_identity"
-	response = requests.get(url=url, headers=build_frappe_headers(config_data), timeout=30)
+	try:
+		response = requests.get(url=url, headers=build_frappe_headers(config_data), timeout=30)
+	except (requests.ConnectionError, requests.Timeout) as ex:
+		raise FrappeUnreachable(f"Can't reach the Frappe web server at {get_frappe_base_url()}: {ex}") from ex
+	if response.status_code in (502, 503, 504):
+		raise FrappeUnreachable(f"The Frappe web server isn't ready yet ({response.status_code}).")
 
 	if response.status_code == 401:
 		raise OSError(f"Frappe rejected the scheduler's API token (401). {WRONG_SITE_HINT}")
