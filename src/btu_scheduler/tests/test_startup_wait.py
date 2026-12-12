@@ -49,7 +49,7 @@ def test_waits_until_the_web_server_answers():
 	unreachable = FrappeUnreachable("connection refused")
 	verify, sleep = _run(_settings(), [unreachable, unreachable, {"site": "x"}])
 	assert verify.call_count == 3
-	assert sleep.await_count == 2
+	assert sleep.await_count == 2 * daemon.STARTUP_RETRY_SECONDS  # one-second naps
 
 
 def test_direct_mode_carries_on_when_the_wait_ends():
@@ -65,12 +65,44 @@ def test_webserver_mode_stops_when_the_wait_ends():
 		_run(_settings("webserver", wait=10), [unreachable, unreachable], clock=[0, 5, 15])
 
 
-def test_definite_answer_stops_at_once():
-	# Wrong site, 401, 403: no point waiting.
+def test_definite_answer_stops_webserver_mode_at_once():
+	# Wrong site, 401, 403: no point waiting, and webserver mode can do nothing without the site.
 	with pytest.raises(SystemExit):
-		_run(_settings(), [OSError("Frappe rejected the scheduler's API token (401).")])
+		_run(_settings("webserver"), [OSError("Frappe rejected the scheduler's API token (401).")])
+
+
+def test_definite_answer_logs_but_direct_mode_carries_on():
+	# Direct mode reads Schedules from the database; exiting would stop a whole `bench start`.
+	with patch.object(daemon, "log") as log:
+		verify, _ = _run(_settings("direct"), [OSError("Frappe rejected the scheduler's API token (401).")])
+	assert verify.call_count == 1
+	log.error.assert_called_once()
+	assert "401" in log.error.call_args.args[0]
 
 
 def test_zero_wait_checks_once():
 	verify, _ = _run(_settings("direct", wait=0), [FrappeUnreachable("refused")], clock=[0, 0])
 	assert verify.call_count == 1
+
+
+def test_stop_request_during_the_wait_exits_cleanly():
+	import threading
+
+	stop = threading.Event()
+	settings = _settings()
+	settings.shutdown_event = stop
+	unreachable = FrappeUnreachable("connection refused")
+
+	def verify():
+		stop.set()  # SIGTERM arrives while the web server is still down
+		raise unreachable
+
+	with (
+		patch.object(daemon, "verify_frappe_identity", side_effect=verify) as verify_mock,
+		patch.object(daemon.asyncio, "sleep", AsyncMock()),
+		patch.object(daemon, "_monotonic", side_effect=iter(range(0, 1000, 1))),
+		pytest.raises(SystemExit) as exited,
+	):
+		asyncio.run(daemon.check_frappe_site(settings))
+	assert exited.value.code == 0
+	assert verify_mock.call_count == 1

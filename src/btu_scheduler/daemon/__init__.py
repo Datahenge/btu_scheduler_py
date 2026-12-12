@@ -33,15 +33,24 @@ async def check_frappe_site(settings) -> None:
 
 	The scheduler often starts at the same moment as the bench (for example, both under
 	`bench start`), before the web server is listening. So an unreachable web server is retried every
-	STARTUP_RETRY_SECONDS, for up to BTU_SCHEDULER_STARTUP_WAIT_SECS. A definite answer (the wrong
-	site, a rejected token, a missing role) stops the daemon at once. If the web server is still
-	unreachable when the wait ends, direct mode carries on with a warning (it reads Schedules from
-	the database; queueing a Task retries until the web server answers), and webserver mode stops,
-	since it can do nothing without the web server.
+	STARTUP_RETRY_SECONDS, for up to BTU_SCHEDULER_STARTUP_WAIT_SECS.
+
+	What happens when the check fails depends on the mode:
+
+	- **webserver mode** stops (exit 1): it reads Schedules and commands through the web server, so it
+	  can do nothing without it.
+	- **direct mode** logs an error and carries on: it reads Schedules from the database, and each
+	  attempt to queue a Task logs its own error until the problem is fixed. Stopping would gain
+	  nothing, and under honcho (`bench start`, with the scheduler in the Procfile) it would stop
+	  the whole bench.
 	"""
 	deadline = _monotonic() + max(0, settings.startup_wait_secs)
+	shutdown_event = getattr(settings, "shutdown_event", None)
 	announced_wait = False
 	while True:
+		if shutdown_event is not None and shutdown_event.is_set():
+			log.info("Shutdown requested during the startup site check.")
+			raise SystemExit(0)
 		try:
 			verify_frappe_identity()
 			return
@@ -64,8 +73,18 @@ async def check_frappe_site(settings) -> None:
 					error=str(ex),
 				)
 				announced_wait = True
-			await asyncio.sleep(STARTUP_RETRY_SECONDS)
+			# Sleep a second at a time, so a stop request (SIGTERM, SIGINT) isn't kept waiting.
+			for _second in range(STARTUP_RETRY_SECONDS):
+				if shutdown_event is not None and shutdown_event.is_set():
+					break
+				await asyncio.sleep(1)
 		except Exception as ex:
+			if settings.connectivity_mode == "direct":
+				log.error(
+					f"Frappe site check failed: {ex} Continuing in direct mode, but Tasks can't be "
+					"queued until this is fixed."
+				)
+				return
 			log.error(f"Frappe site check failed: {ex}")
 			raise SystemExit(1) from ex  # non-zero, so a supervisor restarts the daemon
 
