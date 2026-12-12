@@ -24,6 +24,11 @@ Set `BTU_SCHEDULER_CONNECTIVITY_MODE`:
 In webserver mode, also set the site's `btu_scheduler_connectivity_mode` to `webserver`
 (`bench --site <site> set-config btu_scheduler_connectivity_mode webserver`).
 
+At startup, in either mode, the scheduler logs which Frappe site it reached and the User it signed
+in as. It stops if that isn't the site in `BTU_SCHEDULER_WEBSERVER_HOST_HEADER`, and explains a
+rejected token (401), including the usual cause on a development bench: `bench serve` serves only
+the bench's default site.
+
 ## Install
 
 Python 3.11 or newer.
